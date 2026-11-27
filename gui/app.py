@@ -270,12 +270,24 @@ class ScheduleScreen:
         self.right_panel_container: ft.Container = self._build_right_panel_container()
         self.right_panel_barrier: ft.Container = self._build_right_panel_barrier()
 
-        # Stack wrapping content_area, backdrop barrier, and overlay right panel (fit=EXPAND prevents layout resize jitter)
+        # Wheel barrier to absorb scroll signals over tasks list while Ctrl is held
+        self.zoom_wheel_barrier = ft.GestureDetector(
+            left=0,
+            top=0,
+            right=0,
+            bottom=0,
+            visible=False,
+            on_scroll=self._on_pointer_scroll,
+            on_tap=lambda _: self._set_zoom_barrier(False),
+        )
+
+        # Stack wrapping content_area, zoom_wheel_barrier, backdrop barrier, and overlay right panel (fit=EXPAND prevents layout resize jitter)
         self.main_content_stack: ft.Stack = ft.Stack(
             expand=True,
             fit=ft.StackFit.EXPAND,
             controls=[
                 self.content_area,
+                self.zoom_wheel_barrier,
                 self.right_panel_barrier,
                 self.right_panel_container,
             ],
@@ -2566,12 +2578,23 @@ class ScheduleScreen:
             except Exception:
                 pass
 
+    def _set_zoom_barrier(self, visible: bool) -> None:
+        """Toggle transparent scroll interceptor over content area while Ctrl is pressed."""
+        if hasattr(self, "zoom_wheel_barrier") and self.zoom_wheel_barrier:
+            if self.zoom_wheel_barrier.visible != visible:
+                self.zoom_wheel_barrier.visible = visible
+                try:
+                    self.zoom_wheel_barrier.update()
+                except Exception:
+                    pass
+
     def _is_ctrl_active(self) -> bool:
         """Check if Ctrl/Cmd key is currently held down or active within recent window."""
         if getattr(self, "_ctrl_down", False):
-            if time.time() - getattr(self, "_ctrl_last_time", 0.0) < 8.0:
+            if time.time() - getattr(self, "_ctrl_last_time", 0.0) < 6.0:
                 return True
             self._ctrl_down = False
+            self._set_zoom_barrier(False)
         return False
 
     def _on_key_down(self, e: ft.KeyDownEvent) -> None:
@@ -2580,12 +2603,14 @@ class ScheduleScreen:
         if key in ("Control", "Control Left", "Control Right", "Meta", "Meta Left", "Meta Right"):
             self._ctrl_down = True
             self._ctrl_last_time = time.time()
+            self._set_zoom_barrier(True)
 
     def _on_key_up(self, e: ft.KeyUpEvent) -> None:
         """Clear active modifier state as soon as Ctrl/Cmd is released."""
         key = getattr(e, "key", "")
         if key in ("Control", "Control Left", "Control Right", "Meta", "Meta Left", "Meta Right"):
             self._ctrl_down = False
+            self._set_zoom_barrier(False)
 
     def _setup_keyboard_shortcuts(self) -> None:
         """Register global keyboard shortcuts: Esc to dismiss overlay, and Ctrl +/-/0 to zoom."""
@@ -2605,8 +2630,10 @@ class ScheduleScreen:
             if is_ctrl:
                 self._ctrl_down = True
                 self._ctrl_last_time = time.time()
+                self._set_zoom_barrier(True)
             elif not (getattr(e, "ctrl", False) or getattr(e, "meta", False)):
                 self._ctrl_down = False
+                self._set_zoom_barrier(False)
 
             # Dismiss right overlay panel on Escape key
             if key_name in ("Escape", "Esc"):
@@ -2629,7 +2656,7 @@ class ScheduleScreen:
         self.page.on_keyboard_event = _on_keyboard
 
     def _on_pointer_scroll(self, e: ft.ScrollEvent) -> None:
-        """Handle mouse wheel scroll events from GestureDetector: change zoom when Ctrl is held."""
+        """Handle mouse wheel scroll events from GestureDetector / barrier: change zoom when Ctrl is held."""
         is_ctrl = getattr(e, "ctrl", False)
         if not is_ctrl and isinstance(getattr(e, "data", None), dict):
             is_ctrl = bool(
@@ -2641,9 +2668,11 @@ class ScheduleScreen:
             is_ctrl = self._is_ctrl_active()
 
         if not is_ctrl:
+            self._set_zoom_barrier(False)
             return
 
         self._ctrl_last_time = time.time()
+        self._set_zoom_barrier(True)
 
         dy = 0.0
         if hasattr(e, "scroll_delta") and e.scroll_delta:
@@ -2691,14 +2720,24 @@ class ScheduleScreen:
             return
 
         self._ctrl_last_time = time.time()
+        self._set_zoom_barrier(True)
+
+        # Retrieve or initialize the locked scroll position
+        if control_id not in self._last_scroll_pixels:
+            dy_est = float(getattr(e, "scroll_delta", 0.0) or 0.0)
+            self._last_scroll_pixels[control_id] = max(0.0, current_pixels - dy_est)
+
+        locked_pos = self._last_scroll_pixels[control_id]
+
+        # Immediately lock list offset so tasks never move
+        self._restore_scroll_offset(e.control, locked_pos)
 
         # Compute vertical scroll delta
         dy = 0.0
         if getattr(e, "scroll_delta", None) is not None:
             dy = float(e.scroll_delta)
         else:
-            prev_p = self._last_scroll_pixels.get(control_id, current_pixels)
-            dy = current_pixels - prev_p
+            dy = current_pixels - locked_pos
 
         if dy == 0 and hasattr(e, "direction"):
             if e.direction == ft.ScrollDirection.REVERSE:
@@ -2711,7 +2750,6 @@ class ScheduleScreen:
 
         now = time.time()
         if now - getattr(self, "_last_zoom_event_time", 0.0) < 0.04:
-            self._restore_scroll_offset(e.control, self._last_scroll_pixels.get(control_id, current_pixels))
             return
         self._last_zoom_event_time = now
 
@@ -2719,10 +2757,6 @@ class ScheduleScreen:
         # dy < 0: wheel up (scrolled up) -> Zoom IN (+5%)
         delta = -0.05 if dy > 0 else 0.05
         self.set_zoom(self.zoom_scale + delta)
-
-        # Restore list scroll offset so content stays steady while zooming
-        prev_pos = self._last_scroll_pixels.get(control_id, current_pixels)
-        self._restore_scroll_offset(e.control, prev_pos)
 
     def _restore_scroll_offset(self, control: ft.Control | None, offset: float) -> None:
         """Safely restore scroll offset on a scrollable control without unhandled coroutine warnings."""
