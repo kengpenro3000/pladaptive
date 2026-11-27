@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import gc
 import sys
+import time
 from datetime import date, datetime
 from pathlib import Path
 import re
@@ -277,6 +278,18 @@ class ScheduleScreen:
                 self.right_panel_container,
             ],
         )
+
+        # Interface zoom & scaling state (like web browsers: Ctrl + Wheel, Ctrl + +/-, Ctrl + 0)
+        self.zoom_scale: float = 1.0
+        self.MIN_ZOOM: float = 0.65
+        self.MAX_ZOOM: float = 1.60
+        self.ZOOM_STEP: float = 0.05
+        self._ctrl_down: bool = False
+        self._ctrl_last_time: float = 0.0
+        self._last_zoom_toast_time: float = 0.0
+        self.root_layout: ft.Row | None = None
+        self.zoom_container: ft.Container | None = None
+        self.gesture_detector: ft.GestureDetector | None = None
 
         # Setup keyboard shortcuts (e.g. Esc to close right panel)
         self._setup_keyboard_shortcuts()
@@ -2548,8 +2561,16 @@ class ScheduleScreen:
             except Exception:
                 pass
 
+    def _is_ctrl_active(self) -> bool:
+        """Check if Ctrl/Cmd key is currently held down or was active within the last 2.5 seconds."""
+        if getattr(self, "_ctrl_down", False):
+            if time.time() - getattr(self, "_ctrl_last_time", 0.0) < 2.5:
+                return True
+            self._ctrl_down = False
+        return False
+
     def _setup_keyboard_shortcuts(self) -> None:
-        """Register global keyboard shortcuts, e.g. Esc to dismiss overlay drawer."""
+        """Register global keyboard shortcuts: Esc to dismiss overlay, and Ctrl +/-/0 to zoom."""
         prev_handler = getattr(self.page, "on_keyboard_event", None)
 
         def _on_keyboard(e: ft.KeyboardEvent) -> None:
@@ -2558,15 +2579,102 @@ class ScheduleScreen:
                     prev_handler(e)
                 except Exception:
                     pass
+
+            key_name = getattr(e, "key", "")
+            is_ctrl = getattr(e, "ctrl", False) or getattr(e, "meta", False) or key_name in (
+                "Control", "Control Left", "Control Right", "Meta", "Meta Left", "Meta Right"
+            )
+            if is_ctrl:
+                self._ctrl_down = True
+                self._ctrl_last_time = time.time()
+            else:
+                self._ctrl_down = False
+
             # Dismiss right overlay panel on Escape key
-            if getattr(e, "key", "") in ("Escape", "Esc"):
+            if key_name in ("Escape", "Esc"):
                 dialog = getattr(self.page, "dialog", None)
                 if dialog and getattr(dialog, "open", False):
                     return
                 if self.right_panel_open:
                     self.close_right_panel()
+                return
+
+            # Browser-like zoom shortcuts: Ctrl + '=', Ctrl + '+', Ctrl + '-', Ctrl + '0'
+            if getattr(e, "ctrl", False) or getattr(e, "meta", False):
+                if key_name in ("=", "+", "Add"):
+                    self.set_zoom(self.zoom_scale + 0.10)
+                elif key_name in ("-", "_", "Subtract"):
+                    self.set_zoom(self.zoom_scale - 0.10)
+                elif key_name in ("0", "Numpad0"):
+                    self.set_zoom(1.0)
 
         self.page.on_keyboard_event = _on_keyboard
+
+    def _on_pointer_scroll(self, e: ft.ScrollEvent) -> None:
+        """Handle mouse wheel scroll events: change zoom when Ctrl is held (browser-like)."""
+        is_ctrl = getattr(e, "ctrl", False)
+        if not is_ctrl and isinstance(getattr(e, "data", None), dict):
+            is_ctrl = bool(
+                e.data.get("ctrl", False)
+                or e.data.get("ctrlKey", False)
+                or (e.data.get("modifiers", 0) & 2)
+            )
+        if not is_ctrl:
+            is_ctrl = self._is_ctrl_active()
+
+        if not is_ctrl:
+            return
+
+        self._ctrl_last_time = time.time()
+
+        dy = 0.0
+        if hasattr(e, "scroll_delta") and e.scroll_delta:
+            dy = float(getattr(e.scroll_delta, "y", 0.0))
+        elif isinstance(getattr(e, "data", None), dict):
+            sd = e.data.get("sd", {})
+            if isinstance(sd, dict):
+                dy = float(sd.get("y", 0.0))
+            elif isinstance(e.data.get("dy"), (int, float)):
+                dy = float(e.data.get("dy", 0.0))
+
+        if dy == 0:
+            return
+
+        # dy < 0: wheel up -> Zoom IN (+5%)
+        # dy > 0: wheel down -> Zoom OUT (-5%)
+        delta = 0.05 if dy < 0 else -0.05
+        self.set_zoom(self.zoom_scale + delta)
+
+    def set_zoom(self, scale: float, show_badge: bool = True) -> None:
+        """Set the interface zoom scale (clamped between MIN_ZOOM and MAX_ZOOM)."""
+        clamped_scale = max(self.MIN_ZOOM, min(self.MAX_ZOOM, round(scale, 2)))
+        self.zoom_scale = clamped_scale
+
+        try:
+            self._handle_page_resize()
+        except Exception:
+            pass
+
+        if show_badge:
+            self._show_zoom_toast()
+
+    def _show_zoom_toast(self) -> None:
+        """Display a subtle SnackBar with the current zoom level and shortcut hints."""
+        now = time.time()
+        if now - getattr(self, "_last_zoom_toast_time", 0.0) < 0.35:
+            return
+        self._last_zoom_toast_time = now
+
+        pct = int(round(self.zoom_scale * 100))
+        msg = f"Масштаб интерфейса: {pct}%"
+        if pct != 100:
+            msg += " (Ctrl + 0 для сброса)"
+
+        _show_snack(
+            self.page,
+            msg,
+            bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST if pct == 100 else ft.Colors.PRIMARY_CONTAINER,
+        )
 
     def _render_right_panel_content(self, task: Task | None = None) -> None:
         """Populate the right overlay panel with editable description and properties."""
@@ -3281,27 +3389,50 @@ class ScheduleScreen:
     def _handle_page_resize(self, e: ft.ControlEvent | None = None) -> None:
         """Handle screen resizing adaptively for various screen dimensions."""
         width = getattr(self.page, "width", None) or 1000
+        height = getattr(self.page, "height", None) or 800
+
+        zoom = getattr(self, "zoom_scale", 1.0)
+        effective_width = width / zoom
+
         # Adaptive page padding based on screen width
-        if width < 600:
+        if effective_width < 600:
             self.page.padding = 6
-        elif width < 900:
+        elif effective_width < 900:
             self.page.padding = 10
         else:
             self.page.padding = 14
 
+        pad = self.page.padding
+        pad_total = pad * 2 if isinstance(pad, (int, float)) else 28
+        avail_w = max(400, width - pad_total)
+        avail_h = max(300, height - pad_total)
+
+        if hasattr(self, "zoom_container") and self.zoom_container:
+            self.zoom_container.width = avail_w / zoom
+            self.zoom_container.height = avail_h / zoom
+            self.zoom_container.scale = ft.Scale(
+                scale=zoom,
+                alignment=ft.Alignment(-1, -1),
+                transform_hit_tests=True,
+            )
+
         # Adaptive width for overlay right panel
         if hasattr(self, "right_panel_container") and self.right_panel_container:
-            self.right_panel_container.width = min(420, max(280, width - 40))
+            self.right_panel_container.width = min(420, max(280, effective_width - 40))
 
         # Auto-collapse sidebar on narrow screens (< 768px)
-        if width < 768 and not self.sidebar_collapsed:
-            self.sidebar_collapsed = True
-            self.sidebar_area.width = self.COLLAPSED_SIDEBAR_WIDTH
-            self._drag_width = float(self.COLLAPSED_SIDEBAR_WIDTH)
-            self._render_sidebar()
-            self._update_resizer_button()
+        if hasattr(self, "sidebar_area") and self.sidebar_area:
+            if effective_width < 768 and not self.sidebar_collapsed:
+                self.sidebar_collapsed = True
+                self.sidebar_area.width = self.COLLAPSED_SIDEBAR_WIDTH
+                self._drag_width = float(self.COLLAPSED_SIDEBAR_WIDTH)
+                self._render_sidebar()
+                self._update_resizer_button()
 
-        self.page.update()
+        try:
+            self.page.update()
+        except Exception:
+            pass
 
     def render(self) -> None:
         """Assemble the complete layout (sidebar + content) on the page."""
@@ -3318,20 +3449,36 @@ class ScheduleScreen:
         self._render_content()
         self._update_fab()
 
-        self.page.controls.clear()
-        self.page.add(
-            ft.Row(
-                expand=True,
-                spacing=0,
-                vertical_alignment=ft.CrossAxisAlignment.STRETCH,
-                controls=[
-                    self.sidebar_area,
-                    self.resizer_handle,
-                    ft.Container(width=10),
-                    self.main_content_stack,
-                ],
-            )
+        self.root_layout = ft.Row(
+            expand=True,
+            spacing=0,
+            vertical_alignment=ft.CrossAxisAlignment.STRETCH,
+            controls=[
+                self.sidebar_area,
+                self.resizer_handle,
+                ft.Container(width=10),
+                self.main_content_stack,
+            ],
         )
+
+        self.zoom_container = ft.Container(
+            content=self.root_layout,
+            alignment=ft.Alignment(-1, -1),
+            scale=ft.Scale(
+                scale=self.zoom_scale,
+                alignment=ft.Alignment(-1, -1),
+                transform_hit_tests=True,
+            ),
+        )
+
+        self.gesture_detector = ft.GestureDetector(
+            content=self.zoom_container,
+            on_scroll=self._on_pointer_scroll,
+            expand=True,
+        )
+
+        self.page.controls.clear()
+        self.page.add(self.gesture_detector)
         self._handle_page_resize()
         self.page.update()
 
@@ -3630,11 +3777,76 @@ class ScheduleScreen:
         def _get_tab_content() -> ft.Control:
             idx = active_tab_idx[0]
             if idx == 0:
-                # Вкладка 1: «Интерфейс» (настройка размытия и визуальных эффектов)
+                # Вкладка 1: «Интерфейс» (настройка размытия и масштабирования)
+                zoom_pct = int(round(self.zoom_scale * 100))
                 return ft.Column(
                     spacing=14,
                     controls=[
-                        ft.Text("Эффекты интерфейса", size=15, weight=ft.FontWeight.BOLD),
+                        ft.Text("Масштаб и эффекты интерфейса", size=15, weight=ft.FontWeight.BOLD),
+                        # Блок масштабирования
+                        ft.Container(
+                            padding=ft.Padding(14, 12, 14, 12),
+                            border_radius=10,
+                            bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST,
+                            content=ft.Row(
+                                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                                controls=[
+                                    ft.Row(
+                                        spacing=12,
+                                        controls=[
+                                            ft.Icon(
+                                                ft.Icons.ZOOM_IN_ROUNDED,
+                                                color=ft.Colors.PRIMARY,
+                                                size=26,
+                                            ),
+                                            ft.Column(
+                                                spacing=2,
+                                                controls=[
+                                                    ft.Text("Масштаб интерфейса", size=14, weight=ft.FontWeight.W_600),
+                                                    ft.Text(
+                                                        "Ctrl + Колёсико мыши или кнопки ниже",
+                                                        size=12,
+                                                        color=ft.Colors.GREY_400,
+                                                    ),
+                                                ],
+                                            ),
+                                        ],
+                                    ),
+                                    ft.Row(
+                                        spacing=6,
+                                        controls=[
+                                            ft.IconButton(
+                                                icon=ft.Icons.REMOVE_ROUNDED,
+                                                icon_size=18,
+                                                tooltip="Уменьшить масштаб (Ctrl + -)",
+                                                on_click=lambda _: (self.set_zoom(self.zoom_scale - 0.10), _update_dialog_view()),
+                                            ),
+                                            ft.Container(
+                                                padding=ft.Padding(10, 6, 10, 6),
+                                                border_radius=8,
+                                                bgcolor=ft.Colors.SURFACE_CONTAINER_HIGH,
+                                                ink=True,
+                                                tooltip="Сбросить к 100% (Ctrl + 0)",
+                                                on_click=lambda _: (self.set_zoom(1.0), _update_dialog_view()),
+                                                content=ft.Text(
+                                                    f"{zoom_pct}%",
+                                                    size=13,
+                                                    weight=ft.FontWeight.BOLD,
+                                                    color=ft.Colors.PRIMARY if zoom_pct != 100 else ft.Colors.WHITE,
+                                                ),
+                                            ),
+                                            ft.IconButton(
+                                                icon=ft.Icons.ADD_ROUNDED,
+                                                icon_size=18,
+                                                tooltip="Увеличить масштаб (Ctrl + +)",
+                                                on_click=lambda _: (self.set_zoom(self.zoom_scale + 0.10), _update_dialog_view()),
+                                            ),
+                                        ],
+                                    ),
+                                ],
+                            ),
+                        ),
+                        # Блок размытия фона
                         ft.Container(
                             padding=ft.Padding(14, 12, 14, 12),
                             border_radius=10,
@@ -3699,9 +3911,61 @@ class ScheduleScreen:
             else:
                 # Вкладка 3: «Шорткаты»
                 return ft.Column(
-                    spacing=12,
+                    spacing=10,
+                    scroll=ft.ScrollMode.AUTO,
                     controls=[
                         ft.Text("Горячие клавиши", size=15, weight=ft.FontWeight.BOLD),
+                        ft.Container(
+                            padding=12,
+                            border_radius=8,
+                            bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST,
+                            content=ft.Row(
+                                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                                controls=[
+                                    ft.Text("Масштаб интерфейса (Zoom)", size=13),
+                                    ft.Container(
+                                        padding=ft.Padding(8, 3, 8, 3),
+                                        border_radius=6,
+                                        border=ft.Border.all(1, ft.Colors.OUTLINE),
+                                        content=ft.Text("Ctrl + Колёсико мыши", size=12, weight=ft.FontWeight.BOLD),
+                                    ),
+                                ],
+                            ),
+                        ),
+                        ft.Container(
+                            padding=12,
+                            border_radius=8,
+                            bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST,
+                            content=ft.Row(
+                                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                                controls=[
+                                    ft.Text("Увеличить / уменьшить масштаб", size=13),
+                                    ft.Container(
+                                        padding=ft.Padding(8, 3, 8, 3),
+                                        border_radius=6,
+                                        border=ft.Border.all(1, ft.Colors.OUTLINE),
+                                        content=ft.Text("Ctrl + '+' / Ctrl + '-'", size=12, weight=ft.FontWeight.BOLD),
+                                    ),
+                                ],
+                            ),
+                        ),
+                        ft.Container(
+                            padding=12,
+                            border_radius=8,
+                            bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST,
+                            content=ft.Row(
+                                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                                controls=[
+                                    ft.Text("Сбросить масштаб к 100%", size=13),
+                                    ft.Container(
+                                        padding=ft.Padding(8, 3, 8, 3),
+                                        border_radius=6,
+                                        border=ft.Border.all(1, ft.Colors.OUTLINE),
+                                        content=ft.Text("Ctrl + 0", size=12, weight=ft.FontWeight.BOLD),
+                                    ),
+                                ],
+                            ),
+                        ),
                         ft.Container(
                             padding=12,
                             border_radius=8,
