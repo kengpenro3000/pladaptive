@@ -21,6 +21,7 @@ import sys
 from datetime import date, datetime
 from pathlib import Path
 import re
+from typing import Callable
 
 # Ensure root is in sys.path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -44,6 +45,125 @@ from gui.forms import (
 
 # Compatibility helper for FilledButton
 FilledBtn = getattr(ft, "FilledButton", getattr(ft, "ElevatedButton", ft.TextButton))
+
+
+class ScreenHeader(ft.Row):
+    """Reusable header component for all screens and tabs in the application.
+
+    Structure:
+    - Left column:
+        - Title row: icon + title text
+        - Subtitle text (date, statistics, or screen description)
+        - Action buttons row (e.g. 'Завершить задачи дня', sidebar toggle button)
+    - Right side:
+        - Prominent square settings button (88x88 px) with hover animation
+    """
+
+    def __init__(
+        self,
+        title: str,
+        icon: str,
+        subtitle: str,
+        icon_color: str = ft.Colors.PRIMARY,
+        icon_size: int = 24,
+        title_size: int = 20,
+        subtitle_size: int = 12,
+        actions: list[ft.Control] | None = None,
+        settings_button: ft.Control | None = None,
+        on_settings_click: Callable[[], None] | None = None,
+        **kwargs,
+    ) -> None:
+        self.title_text = title
+        self.icon_name = icon
+        self.subtitle_text = subtitle
+
+        # 1. Left column: Title + Subtitle, then Actions
+        title_row = ft.Row(
+            spacing=8,
+            controls=[
+                ft.Icon(icon, color=icon_color, size=icon_size),
+                ft.Text(title, size=title_size, weight=ft.FontWeight.BOLD),
+            ],
+        )
+
+        subtitle_control = ft.Text(
+            subtitle,
+            size=subtitle_size,
+            color=ft.Colors.GREY_400,
+        )
+
+        title_block = ft.Column(
+            spacing=4,
+            controls=[title_row, subtitle_control],
+        )
+
+        left_controls: list[ft.Control] = [title_block]
+        if actions:
+            left_controls.append(ft.Row(spacing=6, wrap=True, controls=actions))
+
+        left_column = ft.Column(
+            spacing=8,
+            controls=left_controls,
+        )
+
+        # 2. Right: Square Settings Button (88x88 px)
+        if settings_button is not None:
+            right_control = settings_button
+        elif on_settings_click is not None:
+            right_control = self._build_settings_button(on_settings_click)
+        else:
+            right_control = ft.Container()
+
+        super().__init__(
+            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            controls=[left_column, right_control],
+            **kwargs,
+        )
+
+    @staticmethod
+    def _build_settings_button(on_click: Callable[[], None]) -> ft.Control:
+        """Build the prominent 88x88 square Settings button with hover animation."""
+        settings_icon = ft.Icon(
+            ft.Icons.SETTINGS_ROUNDED,
+            size=38,
+            color=ft.Colors.GREY_300,
+            rotate=0,
+            animate_rotation=250,
+        )
+
+        btn = ft.Container(
+            content=settings_icon,
+            width=88,
+            height=88,
+            border_radius=12,
+            bgcolor=ft.Colors.SURFACE_CONTAINER_LOW,
+            border=ft.Border.all(1, ft.Colors.with_opacity(0.18, ft.Colors.OUTLINE)),
+            alignment=ft.Alignment(0, 0),
+            tooltip="Настройки",
+            ink=True,
+            animate=150,
+            on_click=lambda _: on_click(),
+        )
+
+        def _on_hover(e):
+            try:
+                is_hovered = e.data == "true"
+                btn.bgcolor = (
+                    ft.Colors.SURFACE_CONTAINER_HIGH if is_hovered else ft.Colors.SURFACE_CONTAINER_LOW
+                )
+                btn.border = ft.Border.all(
+                    1.5 if is_hovered else 1,
+                    ft.Colors.PRIMARY if is_hovered else ft.Colors.with_opacity(0.18, ft.Colors.OUTLINE),
+                )
+                settings_icon.color = ft.Colors.PRIMARY if is_hovered else ft.Colors.GREY_300
+                settings_icon.rotate = 0.5 if is_hovered else 0
+                btn.update()
+            except Exception:
+                pass
+
+        btn.on_hover = _on_hover
+        return btn
 
 
 class ScheduleScreen:
@@ -1526,14 +1646,19 @@ class ScheduleScreen:
             ),
         )
 
+    def _build_settings_button(self) -> ft.Control:
+        """Build a prominent square Settings button matching the header height and location."""
+        return ScreenHeader._build_settings_button(self.open_settings_dialog)
+
     def _render_today_tasks_view(self) -> ft.Control:
         """Build the 'Сегодняшние задачи' view."""
         today_active, today_done = self.load_today_tasks()
 
-        header_actions = ft.Row(
-            spacing=6,
-            wrap=True,
-            controls=[
+        header = ScreenHeader(
+            title="Сегодняшние задачи",
+            icon=ft.Icons.TODAY_ROUNDED,
+            subtitle=f"{self._format_today_header()} • К выполнению: {today_active} • Завершено: {today_done}",
+            actions=[
                 ft.OutlinedButton(
                     "Завершить задачи дня",
                     icon=ft.Icons.DONE_ALL_ROUNDED,
@@ -1548,47 +1673,8 @@ class ScheduleScreen:
                     icon_color=ft.Colors.CYAN_300 if self.right_panel_open else ft.Colors.GREY_400,
                     on_click=lambda _: self.toggle_right_panel(),
                 ),
-                ft.IconButton(
-                    icon=ft.Icons.SETTINGS_ROUNDED,
-                    tooltip="Настройки",
-                    icon_color=ft.Colors.GREY_400,
-                    on_click=lambda _: self.open_settings_dialog(),
-                ),
             ],
-        )
-
-        header = ft.Row(
-            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-            wrap=True,
-            run_spacing=8,
-            controls=[
-                ft.Column(
-                    spacing=4,
-                    controls=[
-                        ft.Row(
-                            [
-                                ft.Icon(
-                                    ft.Icons.TODAY_ROUNDED,
-                                    color=ft.Colors.PRIMARY,
-                                    size=24,
-                                ),
-                                ft.Text(
-                                    "Сегодняшние задачи",
-                                    size=20,
-                                    weight=ft.FontWeight.BOLD,
-                                ),
-                            ],
-                            spacing=8,
-                        ),
-                        ft.Text(
-                            f"{self._format_today_header()} • К выполнению: {today_active} • Завершено: {today_done}",
-                            size=12,
-                            color=ft.Colors.GREY_400,
-                        ),
-                    ],
-                ),
-                header_actions,
-            ],
+            on_settings_click=self.open_settings_dialog,
         )
 
         quick_add_bar = self._build_quick_add_bar(only_today=True)
@@ -1704,10 +1790,11 @@ class ScheduleScreen:
         """Build the 'Все задачи' view."""
         all_active, all_done_today = self.load_all_tasks()
 
-        header_actions = ft.Row(
-            spacing=6,
-            wrap=True,
-            controls=[
+        header = ScreenHeader(
+            title="Все задачи",
+            icon=ft.Icons.CHECKLIST_ROUNDED,
+            subtitle=f"Активных задач: {all_active} • Завершено сегодня: {all_done_today}",
+            actions=[
                 ft.OutlinedButton(
                     "Завершить все задачи",
                     icon=ft.Icons.DONE_ALL_ROUNDED,
@@ -1722,47 +1809,8 @@ class ScheduleScreen:
                     icon_color=ft.Colors.CYAN_300 if self.right_panel_open else ft.Colors.GREY_400,
                     on_click=lambda _: self.toggle_right_panel(),
                 ),
-                ft.IconButton(
-                    icon=ft.Icons.SETTINGS_ROUNDED,
-                    tooltip="Настройки",
-                    icon_color=ft.Colors.GREY_400,
-                    on_click=lambda _: self.open_settings_dialog(),
-                ),
             ],
-        )
-
-        header = ft.Row(
-            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-            wrap=True,
-            run_spacing=8,
-            controls=[
-                ft.Column(
-                    spacing=4,
-                    controls=[
-                        ft.Row(
-                            [
-                                ft.Icon(
-                                    ft.Icons.CHECKLIST_ROUNDED,
-                                    color=ft.Colors.PRIMARY,
-                                    size=24,
-                                ),
-                                ft.Text(
-                                    "Все задачи",
-                                    size=20,
-                                    weight=ft.FontWeight.BOLD,
-                                ),
-                            ],
-                            spacing=8,
-                        ),
-                        ft.Text(
-                            f"Активных задач: {all_active} • Завершено сегодня: {all_done_today}",
-                            size=12,
-                            color=ft.Colors.GREY_400,
-                        ),
-                    ],
-                ),
-                header_actions,
-            ],
+            on_settings_click=self.open_settings_dialog,
         )
 
         quick_add_bar = self._build_quick_add_bar(only_today=False)
@@ -2087,55 +2135,22 @@ class ScheduleScreen:
         """Build the full 'Теги и предметы' screen view."""
         self.load_tags()
 
-        header_actions = ft.Row(
-            spacing=6,
-            controls=[
+        header = ScreenHeader(
+            title="Теги и предметы",
+            icon=ft.Icons.LOCAL_OFFER_ROUNDED,
+            icon_size=28,
+            title_size=22,
+            subtitle_size=13,
+            subtitle="Управление тегами: добавляйте в строку, редактируйте параметры и цвета",
+            actions=[
                 ft.IconButton(
                     icon=ft.Icons.VIEW_SIDEBAR_ROUNDED,
                     tooltip="Панель параметров тега",
                     icon_color=ft.Colors.CYAN_300 if (self.right_panel_open and self.right_panel_mode == "tag") else ft.Colors.GREY_400,
                     on_click=lambda _: self.toggle_right_panel(),
                 ),
-                ft.IconButton(
-                    icon=ft.Icons.SETTINGS_ROUNDED,
-                    tooltip="Настройки",
-                    icon_color=ft.Colors.GREY_400,
-                    on_click=lambda _: self.open_settings_dialog(),
-                ),
             ],
-        )
-
-        header = ft.Row(
-            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-            wrap=True,
-            controls=[
-                ft.Column(
-                    spacing=4,
-                    controls=[
-                        ft.Row(
-                            [
-                                ft.Icon(
-                                    ft.Icons.LOCAL_OFFER_ROUNDED,
-                                    color=ft.Colors.PRIMARY,
-                                    size=28,
-                                ),
-                                ft.Text(
-                                    "Теги и предметы",
-                                    size=22,
-                                    weight=ft.FontWeight.BOLD,
-                                ),
-                            ],
-                            spacing=10,
-                        ),
-                        ft.Text(
-                            "Управление тегами: добавляйте в строку, редактируйте параметры и цвета",
-                            size=13,
-                            color=ft.Colors.GREY_400,
-                        ),
-                    ],
-                ),
-                header_actions,
-            ],
+            on_settings_click=self.open_settings_dialog,
         )
 
         return ft.Column(
@@ -2421,7 +2436,7 @@ class ScheduleScreen:
         """Build the 'Архив задач' view."""
         archived_count = self.load_archived_tasks()
 
-        header_actions = []
+        header_actions: list[ft.Control] = []
         if archived_count > 0:
             header_actions.append(
                 ft.OutlinedButton(
@@ -2441,46 +2456,17 @@ class ScheduleScreen:
                 on_click=lambda _: self.toggle_right_panel(),
             )
         )
-        header_actions.append(
-            ft.IconButton(
-                icon=ft.Icons.SETTINGS_ROUNDED,
-                tooltip="Настройки",
-                icon_color=ft.Colors.GREY_400,
-                on_click=lambda _: self.open_settings_dialog(),
-            )
-        )
 
-        header = ft.Row(
-            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-            wrap=True,
-            controls=[
-                ft.Column(
-                    spacing=4,
-                    controls=[
-                        ft.Row(
-                            [
-                                ft.Icon(
-                                    ft.Icons.INVENTORY_2_ROUNDED,
-                                    color=ft.Colors.CYAN_300,
-                                    size=26,
-                                ),
-                                ft.Text(
-                                    "Архив задач",
-                                    size=22,
-                                    weight=ft.FontWeight.BOLD,
-                                ),
-                            ],
-                            spacing=10,
-                        ),
-                        ft.Text(
-                            f"Завершенные задачи, отправленные на долгосрочное хранение ({archived_count})",
-                            size=13,
-                            color=ft.Colors.GREY_400,
-                        ),
-                    ],
-                ),
-                ft.Row(spacing=8, wrap=True, controls=header_actions),
-            ],
+        header = ScreenHeader(
+            title="Архив задач",
+            icon=ft.Icons.INVENTORY_2_ROUNDED,
+            icon_color=ft.Colors.CYAN_300,
+            icon_size=26,
+            title_size=22,
+            subtitle_size=13,
+            subtitle=f"Завершенные задачи, отправленные на долгосрочное хранение ({archived_count})",
+            actions=header_actions,
+            on_settings_click=self.open_settings_dialog,
         )
 
         return ft.Column(
