@@ -16,7 +16,9 @@ Features:
 
 from __future__ import annotations
 
+import asyncio
 import gc
+import inspect
 import sys
 import time
 from datetime import date, datetime
@@ -215,10 +217,10 @@ class ScheduleScreen:
         self._drag_width = float(self.DEFAULT_EXPANDED_WIDTH)
 
         # Containers (ListView provides Flutter viewport virtualization for fast scrolling with many tasks)
-        self.today_tasks_column = ft.ListView(spacing=8, expand=True)
-        self.all_tasks_column = ft.ListView(spacing=8, expand=True)
-        self.tags_column = ft.ListView(spacing=8, expand=True)
-        self.archive_column = ft.ListView(spacing=8, expand=True)
+        self.today_tasks_column = ft.ListView(spacing=8, expand=True, on_scroll=self._on_scrollable_scroll)
+        self.all_tasks_column = ft.ListView(spacing=8, expand=True, on_scroll=self._on_scrollable_scroll)
+        self.tags_column = ft.ListView(spacing=8, expand=True, on_scroll=self._on_scrollable_scroll)
+        self.archive_column = ft.ListView(spacing=8, expand=True, on_scroll=self._on_scrollable_scroll)
 
         # Main content area with smooth animated transition switcher (300ms symmetric fade) to hide page loads without jitter
         self.content_area = ft.AnimatedSwitcher(
@@ -287,9 +289,12 @@ class ScheduleScreen:
         self._ctrl_down: bool = False
         self._ctrl_last_time: float = 0.0
         self._last_zoom_toast_time: float = 0.0
+        self._last_zoom_event_time: float = 0.0
+        self._last_scroll_pixels: dict[int, float] = {}
         self.root_layout: ft.Row | None = None
         self.zoom_container: ft.Container | None = None
         self.gesture_detector: ft.GestureDetector | None = None
+        self.keyboard_listener: ft.KeyboardListener | None = None
 
         # Setup keyboard shortcuts (e.g. Esc to close right panel)
         self._setup_keyboard_shortcuts()
@@ -2519,7 +2524,7 @@ class ScheduleScreen:
             ),
             border_radius=ft.BorderRadius(top_left=16, bottom_left=16, top_right=0, bottom_right=0),
             padding=ft.Padding(left=18, top=16, right=18, bottom=16),
-            content=ft.Column(scroll=ft.ScrollMode.AUTO, expand=True, spacing=14),
+            content=ft.Column(scroll=ft.ScrollMode.AUTO, expand=True, spacing=14, on_scroll=self._on_scrollable_scroll),
             on_click=lambda _: None,  # Absorb clicks inside panel so they do not hit the barrier
         )
 
@@ -2562,12 +2567,25 @@ class ScheduleScreen:
                 pass
 
     def _is_ctrl_active(self) -> bool:
-        """Check if Ctrl/Cmd key is currently held down or was active within the last 2.5 seconds."""
+        """Check if Ctrl/Cmd key is currently held down or active within recent window."""
         if getattr(self, "_ctrl_down", False):
-            if time.time() - getattr(self, "_ctrl_last_time", 0.0) < 2.5:
+            if time.time() - getattr(self, "_ctrl_last_time", 0.0) < 8.0:
                 return True
             self._ctrl_down = False
         return False
+
+    def _on_key_down(self, e: ft.KeyDownEvent) -> None:
+        """Track physical key-down of modifier keys for seamless mouse wheel zooming."""
+        key = getattr(e, "key", "")
+        if key in ("Control", "Control Left", "Control Right", "Meta", "Meta Left", "Meta Right"):
+            self._ctrl_down = True
+            self._ctrl_last_time = time.time()
+
+    def _on_key_up(self, e: ft.KeyUpEvent) -> None:
+        """Clear active modifier state as soon as Ctrl/Cmd is released."""
+        key = getattr(e, "key", "")
+        if key in ("Control", "Control Left", "Control Right", "Meta", "Meta Left", "Meta Right"):
+            self._ctrl_down = False
 
     def _setup_keyboard_shortcuts(self) -> None:
         """Register global keyboard shortcuts: Esc to dismiss overlay, and Ctrl +/-/0 to zoom."""
@@ -2587,7 +2605,7 @@ class ScheduleScreen:
             if is_ctrl:
                 self._ctrl_down = True
                 self._ctrl_last_time = time.time()
-            else:
+            elif not (getattr(e, "ctrl", False) or getattr(e, "meta", False)):
                 self._ctrl_down = False
 
             # Dismiss right overlay panel on Escape key
@@ -2611,7 +2629,7 @@ class ScheduleScreen:
         self.page.on_keyboard_event = _on_keyboard
 
     def _on_pointer_scroll(self, e: ft.ScrollEvent) -> None:
-        """Handle mouse wheel scroll events: change zoom when Ctrl is held (browser-like)."""
+        """Handle mouse wheel scroll events from GestureDetector: change zoom when Ctrl is held."""
         is_ctrl = getattr(e, "ctrl", False)
         if not is_ctrl and isinstance(getattr(e, "data", None), dict):
             is_ctrl = bool(
@@ -2636,14 +2654,90 @@ class ScheduleScreen:
                 dy = float(sd.get("y", 0.0))
             elif isinstance(e.data.get("dy"), (int, float)):
                 dy = float(e.data.get("dy", 0.0))
+        elif isinstance(getattr(e, "data", None), str):
+            try:
+                import json
+                d = json.loads(e.data)
+                if isinstance(d, dict):
+                    sd = d.get("sd", {})
+                    if isinstance(sd, dict):
+                        dy = float(sd.get("y", 0.0))
+                    elif isinstance(d.get("dy"), (int, float)):
+                        dy = float(d.get("dy", 0.0))
+            except Exception:
+                pass
 
         if dy == 0:
             return
+
+        now = time.time()
+        if now - getattr(self, "_last_zoom_event_time", 0.0) < 0.04:
+            return
+        self._last_zoom_event_time = now
 
         # dy < 0: wheel up -> Zoom IN (+5%)
         # dy > 0: wheel down -> Zoom OUT (-5%)
         delta = 0.05 if dy < 0 else -0.05
         self.set_zoom(self.zoom_scale + delta)
+
+    def _on_scrollable_scroll(self, e: ft.OnScrollEvent) -> None:
+        """Handle mouse wheel scroll notifications on child scrollable ListView/Column when Ctrl is held."""
+        ctrl_active = self._is_ctrl_active()
+        control_id = id(getattr(e, "control", None))
+        current_pixels = float(getattr(e, "pixels", 0.0) or 0.0)
+
+        if not ctrl_active:
+            self._last_scroll_pixels[control_id] = current_pixels
+            return
+
+        self._ctrl_last_time = time.time()
+
+        # Compute vertical scroll delta
+        dy = 0.0
+        if getattr(e, "scroll_delta", None) is not None:
+            dy = float(e.scroll_delta)
+        else:
+            prev_p = self._last_scroll_pixels.get(control_id, current_pixels)
+            dy = current_pixels - prev_p
+
+        if dy == 0 and hasattr(e, "direction"):
+            if e.direction == ft.ScrollDirection.REVERSE:
+                dy = 1.0
+            elif e.direction == ft.ScrollDirection.FORWARD:
+                dy = -1.0
+
+        if abs(dy) < 0.5:
+            return
+
+        now = time.time()
+        if now - getattr(self, "_last_zoom_event_time", 0.0) < 0.04:
+            self._restore_scroll_offset(e.control, self._last_scroll_pixels.get(control_id, current_pixels))
+            return
+        self._last_zoom_event_time = now
+
+        # dy > 0: wheel down (scrolled down) -> Zoom OUT (-5%)
+        # dy < 0: wheel up (scrolled up) -> Zoom IN (+5%)
+        delta = -0.05 if dy > 0 else 0.05
+        self.set_zoom(self.zoom_scale + delta)
+
+        # Restore list scroll offset so content stays steady while zooming
+        prev_pos = self._last_scroll_pixels.get(control_id, current_pixels)
+        self._restore_scroll_offset(e.control, prev_pos)
+
+    def _restore_scroll_offset(self, control: ft.Control | None, offset: float) -> None:
+        """Safely restore scroll offset on a scrollable control without unhandled coroutine warnings."""
+        if not control or not hasattr(control, "scroll_to"):
+            return
+        try:
+            res = control.scroll_to(offset=offset, duration=0)
+            if inspect.iscoroutine(res):
+                try:
+                    asyncio.create_task(res)
+                except RuntimeError:
+                    # In sync context without running event loop, close coroutine
+                    res.close()
+        except Exception:
+            pass
 
     def set_zoom(self, scale: float, show_badge: bool = True) -> None:
         """Set the interface zoom scale (clamped between MIN_ZOOM and MAX_ZOOM)."""
@@ -2680,8 +2774,9 @@ class ScheduleScreen:
         """Populate the right overlay panel with editable description and properties."""
         col = self.right_panel_container.content
         if not isinstance(col, ft.Column):
-            col = ft.Column(scroll=ft.ScrollMode.AUTO, expand=True, spacing=14)
+            col = ft.Column(scroll=ft.ScrollMode.AUTO, expand=True, spacing=14, on_scroll=self._on_scrollable_scroll)
             self.right_panel_container.content = col
+        col.on_scroll = self._on_scrollable_scroll
         col.controls.clear()
 
         if task is None and self.selected_task_id:
@@ -2977,8 +3072,9 @@ class ScheduleScreen:
         """Populate the right overlay panel with editable tag properties and live preview."""
         col = self.right_panel_container.content
         if not isinstance(col, ft.Column):
-            col = ft.Column(scroll=ft.ScrollMode.AUTO, expand=True, spacing=14)
+            col = ft.Column(scroll=ft.ScrollMode.AUTO, expand=True, spacing=14, on_scroll=self._on_scrollable_scroll)
             self.right_panel_container.content = col
+        col.on_scroll = self._on_scrollable_scroll
         col.controls.clear()
 
         if tag is None and self.selected_tag_id:
@@ -3477,8 +3573,16 @@ class ScheduleScreen:
             expand=True,
         )
 
+        self.keyboard_listener = ft.KeyboardListener(
+            content=self.gesture_detector,
+            on_key_down=self._on_key_down,
+            on_key_up=self._on_key_up,
+            autofocus=True,
+            expand=True,
+        )
+
         self.page.controls.clear()
-        self.page.add(self.gesture_detector)
+        self.page.add(self.keyboard_listener)
         self._handle_page_resize()
         self.page.update()
 
