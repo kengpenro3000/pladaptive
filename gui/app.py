@@ -142,6 +142,7 @@ class ScheduleScreen:
         self.right_panel_mode: str = "task"  # "task" or "tag"
         self.selected_task_id: int | None = None
         self.selected_tag_id: int | None = None
+        self.blur_enabled: bool = True
         self.right_panel_width: int = 400
         self.right_panel_container: ft.Container = self._build_right_panel_container()
         self.right_panel_barrier: ft.Container = self._build_right_panel_barrier()
@@ -2497,6 +2498,7 @@ class ScheduleScreen:
     # ──────────────────────────────────────────
     def _build_right_panel_container(self) -> ft.Container:
         """Create the semi-transparent overlay right panel container with blur effect."""
+        is_blur = getattr(self, "blur_enabled", True)
         return ft.Container(
             right=0,
             top=0,
@@ -2505,8 +2507,8 @@ class ScheduleScreen:
             visible=False,
             opacity=0.0,
             animate_opacity=250,
-            bgcolor=ft.Colors.with_opacity(0.70, "#161822"),
-            blur=ft.Blur(20, 20, ft.BlurTileMode.CLAMP),
+            bgcolor=ft.Colors.with_opacity(0.70, "#161822") if is_blur else ft.Colors.with_opacity(0.92, "#161822"),
+            blur=ft.Blur(20, 20, ft.BlurTileMode.CLAMP) if is_blur else None,
             border=ft.Border(
                 left=ft.BorderSide(1.5, ft.Colors.with_opacity(0.35, ft.Colors.OUTLINE)),
             ),
@@ -2524,6 +2526,7 @@ class ScheduleScreen:
 
     def _build_right_panel_barrier(self) -> ft.Container:
         """Create the clickable semi-transparent backdrop barrier that closes the panel on click."""
+        is_blur = getattr(self, "blur_enabled", True)
         return ft.Container(
             left=0,
             top=0,
@@ -2532,10 +2535,32 @@ class ScheduleScreen:
             visible=False,
             opacity=0.0,
             animate_opacity=250,
-            bgcolor=ft.Colors.with_opacity(0.35, ft.Colors.BLACK),
-            blur=ft.Blur(4, 4, ft.BlurTileMode.CLAMP),
+            bgcolor=ft.Colors.with_opacity(0.35, ft.Colors.BLACK) if is_blur else ft.Colors.with_opacity(0.45, ft.Colors.BLACK),
+            blur=ft.Blur(4, 4, ft.BlurTileMode.CLAMP) if is_blur else None,
             on_click=lambda _: self.close_right_panel(),
         )
+
+    def set_blur_enabled(self, enabled: bool) -> None:
+        """Enable or disable backdrop blur effects for performance and style."""
+        self.blur_enabled = enabled
+        if enabled:
+            self.right_panel_container.blur = ft.Blur(20, 20, ft.BlurTileMode.CLAMP)
+            self.right_panel_container.bgcolor = ft.Colors.with_opacity(0.70, "#161822")
+            self.right_panel_barrier.blur = ft.Blur(4, 4, ft.BlurTileMode.CLAMP)
+            self.right_panel_barrier.bgcolor = ft.Colors.with_opacity(0.35, ft.Colors.BLACK)
+        else:
+            self.right_panel_container.blur = None
+            self.right_panel_container.bgcolor = ft.Colors.with_opacity(0.92, "#161822")
+            self.right_panel_barrier.blur = None
+            self.right_panel_barrier.bgcolor = ft.Colors.with_opacity(0.45, ft.Colors.BLACK)
+        try:
+            self.right_panel_container.update()
+            self.right_panel_barrier.update()
+        except Exception:
+            try:
+                self.page.update()
+            except Exception:
+                pass
 
     def _setup_keyboard_shortcuts(self) -> None:
         """Register global keyboard shortcuts, e.g. Esc to dismiss overlay drawer."""
@@ -3606,15 +3631,66 @@ class ScheduleScreen:
         _show_dialog(self.page, confirm_dialog)
 
     def open_settings_dialog(self) -> None:
-        """Open the Settings modal dialog with App Options and Shortcuts tabs."""
-        active_tab_idx = [0]  # 0: Опции приложения, 1: Шорткаты
+        """Open the Settings modal dialog with Interface, App Options, and Shortcuts tabs."""
+        active_tab_idx = [0]  # 0: Интерфейс, 1: Опции приложения, 2: Шорткаты
         content_holder = ft.Container(expand=True)
         tab_buttons_holder = ft.Row(spacing=6)
+
+        def _on_blur_toggle(e):
+            new_val = bool(e.control.value)
+            self.set_blur_enabled(new_val)
+            _update_dialog_view()
 
         def _get_tab_content() -> ft.Control:
             idx = active_tab_idx[0]
             if idx == 0:
-                # Вкладка 1: «Опции приложения»
+                # Вкладка 1: «Интерфейс» (настройка размытия и визуальных эффектов)
+                return ft.Column(
+                    spacing=14,
+                    controls=[
+                        ft.Text("Эффекты интерфейса", size=15, weight=ft.FontWeight.BOLD),
+                        ft.Container(
+                            padding=ft.Padding(14, 12, 14, 12),
+                            border_radius=10,
+                            bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST,
+                            content=ft.Row(
+                                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                                controls=[
+                                    ft.Row(
+                                        spacing=12,
+                                        controls=[
+                                            ft.Icon(
+                                                ft.Icons.BLUR_ON_ROUNDED if self.blur_enabled else ft.Icons.BLUR_OFF_ROUNDED,
+                                                color=ft.Colors.PRIMARY,
+                                                size=26,
+                                            ),
+                                            ft.Column(
+                                                spacing=2,
+                                                controls=[
+                                                    ft.Text("Размытие фона (Blur)", size=14, weight=ft.FontWeight.W_600),
+                                                    ft.Text(
+                                                        "Эффект размытия для правой панели и затемнения",
+                                                        size=12,
+                                                        color=ft.Colors.GREY_400,
+                                                    ),
+                                                ],
+                                            ),
+                                        ],
+                                    ),
+                                    ft.Switch(
+                                        value=self.blur_enabled,
+                                        active_color=ft.Colors.PRIMARY,
+                                        tooltip="Включить / отключить размытие",
+                                        on_change=_on_blur_toggle,
+                                    ),
+                                ],
+                            ),
+                        ),
+                    ],
+                )
+
+            elif idx == 1:
+                # Вкладка 2: «Опции приложения»
                 return ft.Container(
                     alignment=ft.Alignment(0, 0),
                     padding=20,
@@ -3633,8 +3709,9 @@ class ScheduleScreen:
                         ],
                     ),
                 )
+
             else:
-                # Вкладка 2: «Шорткаты»
+                # Вкладка 3: «Шорткаты»
                 return ft.Column(
                     spacing=12,
                     controls=[
@@ -3688,8 +3765,9 @@ class ScheduleScreen:
 
         def _update_dialog_view():
             tab_defs = [
-                (0, "Опции приложения", ft.Icons.TUNE_ROUNDED),
-                (1, "Шорткаты", ft.Icons.KEYBOARD_ROUNDED),
+                (0, "Интерфейс", ft.Icons.PALETTE_ROUNDED),
+                (1, "Опции приложения", ft.Icons.TUNE_ROUNDED),
+                (2, "Шорткаты", ft.Icons.KEYBOARD_ROUNDED),
             ]
             tab_buttons = []
             for t_idx, t_label, t_icon in tab_defs:
