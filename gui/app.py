@@ -1547,6 +1547,12 @@ class ScheduleScreen:
                     icon_color=ft.Colors.CYAN_300 if self.right_panel_open else ft.Colors.GREY_400,
                     on_click=lambda _: self.toggle_right_panel(),
                 ),
+                ft.IconButton(
+                    icon=ft.Icons.SETTINGS_ROUNDED,
+                    tooltip="Настройки",
+                    icon_color=ft.Colors.GREY_400,
+                    on_click=lambda _: self.open_settings_dialog(),
+                ),
             ],
         )
 
@@ -1714,6 +1720,12 @@ class ScheduleScreen:
                     tooltip="Панель описания задачи",
                     icon_color=ft.Colors.CYAN_300 if self.right_panel_open else ft.Colors.GREY_400,
                     on_click=lambda _: self.toggle_right_panel(),
+                ),
+                ft.IconButton(
+                    icon=ft.Icons.SETTINGS_ROUNDED,
+                    tooltip="Настройки",
+                    icon_color=ft.Colors.GREY_400,
+                    on_click=lambda _: self.open_settings_dialog(),
                 ),
             ],
         )
@@ -2083,6 +2095,12 @@ class ScheduleScreen:
                     icon_color=ft.Colors.CYAN_300 if (self.right_panel_open and self.right_panel_mode == "tag") else ft.Colors.GREY_400,
                     on_click=lambda _: self.toggle_right_panel(),
                 ),
+                ft.IconButton(
+                    icon=ft.Icons.SETTINGS_ROUNDED,
+                    tooltip="Настройки",
+                    icon_color=ft.Colors.GREY_400,
+                    on_click=lambda _: self.open_settings_dialog(),
+                ),
             ],
         )
 
@@ -2420,6 +2438,14 @@ class ScheduleScreen:
                 tooltip="Панель описания задачи",
                 icon_color=ft.Colors.CYAN_300 if self.right_panel_open else ft.Colors.GREY_400,
                 on_click=lambda _: self.toggle_right_panel(),
+            )
+        )
+        header_actions.append(
+            ft.IconButton(
+                icon=ft.Icons.SETTINGS_ROUNDED,
+                tooltip="Настройки",
+                icon_color=ft.Colors.GREY_400,
+                on_click=lambda _: self.open_settings_dialog(),
             )
         )
 
@@ -3578,6 +3604,172 @@ class ScheduleScreen:
             actions_alignment=ft.MainAxisAlignment.END,
         )
         _show_dialog(self.page, confirm_dialog)
+
+    def open_settings_dialog(self) -> None:
+        """Open the Settings modal dialog with App Options and Shortcuts tabs."""
+        active_tab_idx = [0]  # 0: Опции приложения, 1: Шорткаты
+        content_holder = ft.Container(expand=True)
+        tab_buttons_holder = ft.Row(spacing=6)
+
+        def _get_tab_content() -> ft.Control:
+            idx = active_tab_idx[0]
+            if idx == 0:
+                # Вкладка 1: «Опции приложения»
+                return ft.Container(
+                    alignment=ft.Alignment(0, 0),
+                    padding=20,
+                    content=ft.Column(
+                        horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                        spacing=10,
+                        controls=[
+                            ft.Icon(ft.Icons.TUNE_ROUNDED, size=44, color=ft.Colors.GREY_500),
+                            ft.Text("Опции приложения", size=16, weight=ft.FontWeight.BOLD),
+                            ft.Text(
+                                "В этом разделе появятся дополнительные параметры и настройки приложения.",
+                                size=13,
+                                color=ft.Colors.GREY_400,
+                                text_align=ft.TextAlign.CENTER,
+                            ),
+                        ],
+                    ),
+                )
+            else:
+                # Вкладка 2: «Шорткаты»
+                return ft.Column(
+                    spacing=12,
+                    controls=[
+                        ft.Text("Горячие клавиши", size=15, weight=ft.FontWeight.BOLD),
+                        ft.Container(
+                            padding=12,
+                            border_radius=8,
+                            bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST,
+                            content=ft.Row(
+                                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                                controls=[
+                                    ft.Text("Закрыть правую панель или окно настроек", size=13),
+                                    ft.Container(
+                                        padding=ft.Padding(8, 3, 8, 3),
+                                        border_radius=6,
+                                        border=ft.Border.all(1, ft.Colors.OUTLINE),
+                                        content=ft.Text("Esc", size=12, weight=ft.FontWeight.BOLD),
+                                    ),
+                                ],
+                            ),
+                        ),
+                        ft.Container(
+                            padding=12,
+                            border_radius=8,
+                            bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST,
+                            content=ft.Row(
+                                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                                controls=[
+                                    ft.Text("Быстрое сохранение задачи или тега", size=13),
+                                    ft.Container(
+                                        padding=ft.Padding(8, 3, 8, 3),
+                                        border_radius=6,
+                                        border=ft.Border.all(1, ft.Colors.OUTLINE),
+                                        content=ft.Text("Enter", size=12, weight=ft.FontWeight.BOLD),
+                                    ),
+                                ],
+                            ),
+                        ),
+                        ft.Text(
+                            "Пользовательская настройка сочетаний клавиш появится в будущих обновлениях.",
+                            size=12,
+                            color=ft.Colors.GREY_400,
+                            italic=True,
+                        ),
+                    ],
+                )
+
+        def _select_tab(idx: int):
+            active_tab_idx[0] = idx
+            _update_dialog_view()
+
+        def _update_dialog_view():
+            tab_defs = [
+                (0, "Опции приложения", ft.Icons.TUNE_ROUNDED),
+                (1, "Шорткаты", ft.Icons.KEYBOARD_ROUNDED),
+            ]
+            tab_buttons = []
+            for t_idx, t_label, t_icon in tab_defs:
+                is_sel = (active_tab_idx[0] == t_idx)
+                tab_buttons.append(
+                    ft.Container(
+                        content=ft.Row(
+                            spacing=6,
+                            tight=True,
+                            controls=[
+                                ft.Icon(t_icon, size=16, color=ft.Colors.WHITE if is_sel else ft.Colors.GREY_400),
+                                ft.Text(
+                                    t_label,
+                                    size=13,
+                                    weight=ft.FontWeight.BOLD if is_sel else ft.FontWeight.W_500,
+                                    color=ft.Colors.WHITE if is_sel else ft.Colors.GREY_300,
+                                ),
+                            ],
+                        ),
+                        bgcolor=ft.Colors.PRIMARY if is_sel else ft.Colors.TRANSPARENT,
+                        padding=ft.Padding(12, 8, 12, 8),
+                        border_radius=8,
+                        ink=True,
+                        on_click=lambda _, idx=t_idx: _select_tab(idx),
+                    )
+                )
+
+            tab_buttons_holder.controls = tab_buttons
+            content_holder.content = _get_tab_content()
+            self.page.update()
+
+        _update_dialog_view()
+
+        settings_dialog = ft.AlertDialog(
+            modal=True,
+            title=ft.Row(
+                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                controls=[
+                    ft.Row(
+                        spacing=10,
+                        controls=[
+                            ft.Icon(ft.Icons.SETTINGS_ROUNDED, color=ft.Colors.PRIMARY, size=24),
+                            ft.Text("Настройки", size=20, weight=ft.FontWeight.BOLD),
+                        ],
+                    ),
+                    ft.IconButton(
+                        icon=ft.Icons.CLOSE_ROUNDED,
+                        icon_size=20,
+                        tooltip="Закрыть",
+                        on_click=lambda _: _close_dialog(self.page, settings_dialog),
+                    ),
+                ],
+            ),
+            content=ft.Container(
+                width=520,
+                height=320,
+                content=ft.Column(
+                    spacing=14,
+                    controls=[
+                        ft.Container(
+                            bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST,
+                            padding=4,
+                            border_radius=10,
+                            content=tab_buttons_holder,
+                        ),
+                        ft.Divider(height=1, color=ft.Colors.OUTLINE_VARIANT),
+                        content_holder,
+                    ],
+                ),
+            ),
+            actions=[
+                ft.TextButton(
+                    "Закрыть",
+                    on_click=lambda _: _close_dialog(self.page, settings_dialog),
+                ),
+            ],
+            actions_alignment=ft.MainAxisAlignment.END,
+        )
+
+        _show_dialog(self.page, settings_dialog)
 
 
 def main_view(page: ft.Page) -> None:
